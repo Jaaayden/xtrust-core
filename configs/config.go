@@ -61,6 +61,12 @@ type Config struct {
 	ResourceFile            string   `koanf:"resource_file"`
 	UpdateBestNodesInterval int      `koanf:"update_best_nodes_interval"`
 	SessionRefreshInterval  int      `koanf:"session_refresh_interval"`
+
+	// xTrust Core fields
+	EventJSON          bool   `koanf:"event_json"`
+	HealthCheckDomain  string `koanf:"health_check_domain"`
+	NodeProbeTimeoutMS int    `koanf:"node_probe_timeout_ms"`
+	TLSSessionCache    bool   `koanf:"tls_session_cache"`
 }
 
 type SinglePortForwarding struct {
@@ -86,5 +92,7 @@ func Default() Config {
 		LoginDomain:             "Radius",
 		UpdateBestNodesInterval: 300,
 		SessionRefreshInterval:  1800,
+		HealthCheckDomain:       "xtrust.health.invalid",
+		NodeProbeTimeoutMS:      2500,
 	}
 }

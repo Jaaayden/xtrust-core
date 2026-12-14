@@ -1,10 +1,26 @@
-# ZJU Connect
+# xTrust Core (`xtrust-core`)
 
 > 🚫 **免责声明**
 >
 > 本程序**按原样提供**，作者**不对程序的正确性或可靠性提供保证**，请使用者自行判断具体场景是否适合使用该程序，**使用该程序造成的问题或后果由使用者自行承担**！
 
 ---
+
+**本项目基于 [Mythologyli/zju-connect](https://github.com/Mythologyli/zju-connect)（AGPL-3.0）二次开发，专为 [Jaaayden/xTrust](https://github.com/Jaaayden/xTrust) 优化并保持 AGPL-3.0 开源协议。感谢原作者 [Myth](https://myth.cx) 与 [EasierConnect](https://github.com/lyc8503/EasierConnect) 作者 [lyc8503](https://github.com/lyc8503)。**
+
+### 主要增强
+
+- **aTrust 节点容错与快速恢复**：定时节点探测全失败时保留上一次可用节点，避免瞬时网络抖动清空节点表导致假在线断流；支持退避重试与多候选节点切换。
+- **内置零流量健康检查**：直接在 SOCKS5 入口处理虚拟测活域名（默认 `xtrust.health.invalid`）并绑定真实隧道健康状态，消除前置代理额外转发开销。
+- **结构化状态事件**：通过 `--event-json` 输出 `XTRUST_EVENT` JSON Lines，实时同步连接就绪、节点切换、隧道健康度、KeepAlive 与会话过期事件给 xTrust GUI。
+- **数据面优化**：启用 `TCP_NODELAY`、64 KiB 缓冲池复用与可选 `--tls-session-cache`。
+- **兼容上游配置**：主环境变量前缀为 `XTRUST_CORE_*`，同时兼容 `ZJU_CONNECT_*`。
+
+---
+
+以下保留上游使用说明供 CLI 直接运行参考：
+
+## 原上游说明（ZJU Connect）
 
 中文 | [English](README_en.md)
 

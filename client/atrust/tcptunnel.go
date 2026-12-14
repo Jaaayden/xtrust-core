@@ -515,17 +515,29 @@ func (c *Client) DialTCP(ctx context.Context, addr *net.TCPAddr) (net.Conn, erro
 		return nil, fmt.Errorf("host:%s port:%d is not resource: %w", addr.IP, addr.Port, client.ErrResourceNotFound)
 	}
 
-	c.BestNodesRWMutex.RLock()
-	nodeAddr := c.BestNodes[nodeGroupID]
-	if nodeAddr == "" {
-		nodeAddr = c.BestNodes[c.MajorNodeGroup]
-	}
-	c.BestNodesRWMutex.RUnlock()
-	if nodeAddr == "" {
+	candidates := c.candidateNodesForGroup(nodeGroupID)
+	if len(candidates) == 0 {
+		c.TriggerNodeReprobe()
 		return nil, fmt.Errorf("no available aTrust node for group %q", nodeGroupID)
 	}
-	conn, err := dialTLSContext(ctx, c.underlayDialer, "tcp", nodeAddr, tunnelTLSConfig(c.tlsKeyLogWriter))
+	const maxDialCandidates = 2
+	if len(candidates) > maxDialCandidates {
+		candidates = candidates[:maxDialCandidates]
+	}
+
+	tlsCfg := tunnelTLSConfigForClient(c.tlsKeyLogWriter, c.tlsSessionCache, c.clientSessionCache)
+	var conn net.Conn
+	for i, nodeAddr := range candidates {
+		conn, err = dialTLSContext(ctx, c.underlayDialer, "tcp", nodeAddr, tlsCfg)
+		if err == nil {
+			break
+		}
+		if i+1 < len(candidates) {
+			log.Printf("Dial aTrust node %s failed (%v), failing over to %s", nodeAddr, err, candidates[i+1])
+		}
+	}
 	if err != nil {
+		c.TriggerNodeReprobe()
 		return nil, fmt.Errorf("failed to connect to aTrust server: %w", err)
 	}
 	if err := conn.SetReadDeadline(tcpTunnelHandshakeDeadline(ctx, time.Now())); err != nil {

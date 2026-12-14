@@ -21,6 +21,8 @@ import (
 	easyconnectclient "github.com/mythologyli/zju-connect/client/easyconnect"
 	"github.com/mythologyli/zju-connect/configs"
 	"github.com/mythologyli/zju-connect/dial"
+	"github.com/mythologyli/zju-connect/internal/event"
+	"github.com/mythologyli/zju-connect/internal/health"
 	"github.com/mythologyli/zju-connect/internal/hook_func"
 	"github.com/mythologyli/zju-connect/internal/keylog"
 	"github.com/mythologyli/zju-connect/log"
@@ -43,14 +45,19 @@ func main() {
 	}
 
 	log.Init()
+	event.SetEnabled(conf.EventJSON)
 
-	log.Println("Start ZJU Connect " + zjuConnectVersionString())
+	healthTracker := health.NewTracker(health.DefaultFailureThreshold, func(s health.Snapshot) {
+		event.EmitHealthChanged(s.Healthy, s.State, s.Reason, s.Detail, s.ConsecutiveFailures)
+	})
+
+	log.Println("Start xTrust Core " + coreVersionString())
 	if conf.DebugDump {
 		log.EnableDebug()
 	}
 	if errs := hook_func.ExecInitialFunc(context.Background(), conf); errs != nil {
 		for _, err := range errs {
-			log.Printf("Initial ZJU-Connect failed: %s", err)
+			log.Printf("Initial xTrust Core failed: %s", err)
 		}
 		os.Exit(1)
 	}
@@ -75,6 +82,7 @@ func main() {
 		log.Printf("TLS key logging enabled: %s", conf.DebugTLSLogFile)
 	}
 	var vpnClient client.Client
+	var atrustClient *atrustclient.Client
 	switch conf.Protocol {
 	case "easyconnect":
 		tlsCert := tls.Certificate{}
@@ -166,7 +174,7 @@ func main() {
 			}
 		}
 
-		vpnClient = atrustclient.NewClient(atrustclient.ClientOptions{
+		atrustClient = atrustclient.NewClient(atrustclient.ClientOptions{
 			Session: atrustclient.SessionOptions{
 				Username:     conf.Username,
 				SID:          conf.SID,
@@ -177,6 +185,7 @@ func main() {
 			UnderlayDialer:  underlayDialer,
 			TLSKeyLogWriter: tlsKeyLogWriter,
 		})
+		vpnClient = atrustClient
 
 		var saveClientDataFunc func(data []byte) error
 		if conf.ClientDataFile != "" {
@@ -186,7 +195,7 @@ func main() {
 		}
 
 		log.Printf("VPN protocol: %s", conf.Protocol)
-		clientData, err = vpnClient.(*atrustclient.Client).Setup(atrustclient.SetupOptions{
+		clientData, err = atrustClient.Setup(atrustclient.SetupOptions{
 			ServerAddress:            conf.ServerAddress,
 			ServerPort:               conf.ServerPort,
 			LoginMethod:              loginMethod,
@@ -194,11 +203,14 @@ func main() {
 			ClientData:               clientData,
 			ResourceData:             resourceData,
 			BestNodesRefreshInterval: time.Duration(conf.UpdateBestNodesInterval) * time.Second,
+			NodeProbeTimeout:         time.Duration(conf.NodeProbeTimeoutMS) * time.Millisecond,
+			EnableTLSSessionCache:    conf.TLSSessionCache,
+			HealthTracker:            healthTracker,
 			SessionRefreshInterval:   time.Duration(conf.SessionRefreshInterval) * time.Second,
 			SaveClientData:           saveClientDataFunc,
 		})
 		if err != nil {
-			vpnClient.(*atrustclient.Client).Close()
+			atrustClient.Close()
 			_ = underlayDialer.Close()
 			if tlsKeyLogWriter != nil {
 				_ = tlsKeyLogWriter.Close()
@@ -208,6 +220,12 @@ func main() {
 	}
 
 	log.Printf("VPN client started")
+	healthTracker.MarkStarted()
+	clientIPStr := ""
+	if clientIP, ipErr := vpnClient.IP(); ipErr == nil && clientIP != nil {
+		clientIPStr = clientIP.String()
+	}
+	event.EmitReady(conf.Protocol, clientIPStr, coreVersionString())
 	if closer, ok := vpnClient.(interface{ Close() }); ok {
 		hook_func.RegisterTerminalFunc("CloseVPNClient", func(ctx context.Context) error {
 			closer.Close()
@@ -393,7 +411,13 @@ func main() {
 	}
 
 	if conf.SocksBind != "" {
-		go service.ServeSocks5(conf.SocksBind, vpnDialer, vpnResolver, conf.SocksUser, conf.SocksPasswd)
+		go service.ServeSocks5WithOptions(service.Socks5Options{
+			BindAddr:          conf.SocksBind,
+			User:              conf.SocksUser,
+			Password:          conf.SocksPasswd,
+			HealthCheckDomain: conf.HealthCheckDomain,
+			HealthCheck:       healthTracker.IsHealthy,
+		}, vpnDialer, vpnResolver)
 	}
 
 	if conf.HTTPBind != "" {
@@ -424,7 +448,23 @@ func main() {
 				keepAliveCancel()
 				return nil
 			})
-			go service.KeepAlive(keepAliveCtx, vpnResolver, vpnDialer, conf.KeepAliveURL)
+			go service.KeepAliveWithCallbacks(keepAliveCtx, vpnResolver, vpnDialer, conf.KeepAliveURL, service.KeepAliveCallbacks{
+				OnResult: func(ok bool, statusCode int, latency time.Duration, kaErr error) {
+					errMsg := ""
+					if kaErr != nil {
+						errMsg = kaErr.Error()
+					}
+					event.EmitKeepAlive(ok, statusCode, latency.Milliseconds(), errMsg)
+					if ok {
+						healthTracker.RecordKeepAliveSuccess()
+						return
+					}
+					healthTracker.RecordKeepAliveFailure(errMsg)
+					if atrustClient != nil {
+						atrustClient.TriggerNodeReprobe()
+					}
+				},
+			})
 		}
 	}
 
@@ -438,12 +478,13 @@ func main() {
 		signal.Notify(quit, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		<-quit
 	}
-	log.Println("Shutdown ZJU-Connect ......")
+	healthTracker.MarkStopped()
+	log.Println("Shutdown xTrust Core ......")
 	if errs := hook_func.ExecTerminalFunc(context.Background()); errs != nil {
 		for _, err := range errs {
-			log.Printf("Shutdown ZJU-Connect failed: %s", err)
+			log.Printf("Shutdown xTrust Core failed: %s", err)
 		}
 	} else {
-		log.Println("Shutdown ZJU-Connect success, Bye~")
+		log.Println("Shutdown xTrust Core success, Bye~")
 	}
 }

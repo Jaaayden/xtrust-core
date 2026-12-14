@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
+	"github.com/mythologyli/zju-connect/internal/event"
 	"github.com/mythologyli/zju-connect/log"
 )
 
@@ -39,6 +40,7 @@ func (c *Client) startSessionRefresh(refresh func(context.Context) (auth.LoginRe
 				return
 			}
 			if errors.Is(err, auth.ErrSessionInvalid) {
+				event.EmitAuthExpired(err.Error())
 				log.Fatalf("aTrust session maintenance failed: %v", err)
 			}
 			if err != nil {

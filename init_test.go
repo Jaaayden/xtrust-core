@@ -350,6 +350,55 @@ func TestCLICollectionsOverrideEnvironmentCollections(t *testing.T) {
 	}
 }
 
+func TestXTrustCoreEnvPrecedenceAndNewFlags(t *testing.T) {
+	configFile := writeConfig(t, `
+protocol = "atrust"
+server_address = "file.example.com"
+`)
+
+	options, _, err := loadStartupOptions([]string{
+		"--config", configFile,
+		"--event-json",
+		"--health-check-domain", "custom.health.invalid",
+		"--node-probe-timeout-ms", "3000",
+		"--tls-session-cache",
+	}, func() []string {
+		return []string{
+			"ZJU_CONNECT_SERVER_ADDRESS=legacy.example.com",
+			"XTRUST_CORE_SERVER_ADDRESS=xtrust.example.com",
+			"ZJU_CONNECT_CUSTOM_PROXY_DOMAIN=legacy.example.com",
+			"XTRUST_CORE_CUSTOM_PROXY_DOMAIN=primary.example.com",
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if options.Config.ServerAddress != "xtrust.example.com" {
+		t.Fatalf("ServerAddress = %q, want XTRUST_CORE_ override", options.Config.ServerAddress)
+	}
+	if got := options.Config.CustomProxyDomain; len(got) != 1 || got[0] != "primary.example.com" {
+		t.Fatalf("CustomProxyDomain = %v, want XTRUST_CORE_ override", got)
+	}
+	if !options.Config.EventJSON {
+		t.Fatal("EventJSON = false, want true")
+	}
+	if options.Config.HealthCheckDomain != "custom.health.invalid" {
+		t.Fatalf("HealthCheckDomain = %q, want custom.health.invalid", options.Config.HealthCheckDomain)
+	}
+	if options.Config.NodeProbeTimeoutMS != 3000 {
+		t.Fatalf("NodeProbeTimeoutMS = %d, want 3000", options.Config.NodeProbeTimeoutMS)
+	}
+	if !options.Config.TLSSessionCache {
+		t.Fatal("TLSSessionCache = false, want true")
+	}
+}
+
+func TestNegativeNodeProbeTimeoutRejected(t *testing.T) {
+	if _, _, err := loadStartupOptions([]string{"--node-probe-timeout-ms", "-1"}, func() []string { return nil }); err == nil {
+		t.Fatal("negative node-probe-timeout-ms was accepted")
+	}
+}
+
 func writeConfig(t *testing.T, contents string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.toml")

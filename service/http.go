@@ -111,7 +111,9 @@ func (p *httpProxy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 	w.WriteHeader(resp.StatusCode)
 
-	written, err := io.Copy(w, resp.Body)
+	bufPtr := relayBufPool.Get().(*[]byte)
+	written, err := io.CopyBuffer(w, resp.Body, *bufPtr)
+	relayBufPool.Put(bufPtr)
 	if err != nil {
 		log.DebugPrintf("HTTP proxy response relay failed after %d bytes: %s %s: %v", written, req.Method, req.URL.String(), err)
 		return
@@ -168,7 +170,9 @@ func (p *httpProxy) handleConnect(w http.ResponseWriter, req *http.Request) {
 }
 
 func relayHTTPConnect(dst net.Conn, src io.Reader, host, direction string, done chan<- struct{}) {
-	written, err := io.Copy(dst, src)
+	bufPtr := relayBufPool.Get().(*[]byte)
+	written, err := io.CopyBuffer(dst, src, *bufPtr)
+	relayBufPool.Put(bufPtr)
 	log.DebugPrintf("HTTP proxy CONNECT %s relay ended: %s: %d bytes: %v", direction, host, written, err)
 	if conn, ok := dst.(interface{ CloseWrite() error }); ok {
 		_ = conn.CloseWrite()
@@ -226,6 +230,13 @@ func ServeHTTP(bindAddr string, dialer *dial.Dialer) {
 
 	server := newHTTPServer(bindAddr, proxy)
 
+	listener, err := net.Listen("tcp", bindAddr)
+	if err != nil {
+		log.Println("HTTP listen failed: " + err.Error())
+		return
+	}
+	noDelayListener := &tcpNoDelayListener{Listener: listener}
+
 	hook_func.RegisterTerminalFunc("CloseHTTPListener", func(ctx context.Context) error {
 		log.Println("Closing HTTP listener...")
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -237,7 +248,7 @@ func ServeHTTP(bindAddr string, dialer *dial.Dialer) {
 		return nil
 	})
 
-	if err := server.ListenAndServe(); err != nil {
+	if err := server.Serve(noDelayListener); err != nil {
 		if errors.Is(err, http.ErrServerClosed) {
 			log.Println("HTTP server closed")
 		} else {

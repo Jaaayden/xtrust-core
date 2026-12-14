@@ -16,4 +16,10 @@ func TestDefault(t *testing.T) {
 	if cfg.SocksBind != ":1080" || cfg.HTTPBind != ":1081" {
 		t.Fatalf("proxy defaults = %q, %q", cfg.SocksBind, cfg.HTTPBind)
 	}
+	if cfg.HealthCheckDomain != "xtrust.health.invalid" {
+		t.Fatalf("HealthCheckDomain = %q, want xtrust.health.invalid", cfg.HealthCheckDomain)
+	}
+	if cfg.NodeProbeTimeoutMS != 2500 {
+		t.Fatalf("NodeProbeTimeoutMS = %d, want 2500", cfg.NodeProbeTimeoutMS)
+	}
 }

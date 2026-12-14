@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"github.com/mythologyli/zju-connect/client"
 	"github.com/mythologyli/zju-connect/client/atrust/auth"
 	"github.com/mythologyli/zju-connect/client/authchallenge"
+	"github.com/mythologyli/zju-connect/internal/event"
+	"github.com/mythologyli/zju-connect/internal/health"
 	"github.com/mythologyli/zju-connect/internal/ipresource"
 	"github.com/mythologyli/zju-connect/internal/keylog"
 	"github.com/mythologyli/zju-connect/log"
@@ -46,6 +49,9 @@ type SetupOptions struct {
 	ClientData               []byte
 	ResourceData             []byte
 	BestNodesRefreshInterval time.Duration
+	NodeProbeTimeout         time.Duration
+	EnableTLSSessionCache    bool
+	HealthTracker            *health.Tracker
 	ChallengeHandler         authchallenge.Handler
 	SessionRefreshInterval   time.Duration
 	SaveClientData           func([]byte) error
@@ -75,6 +81,7 @@ type Client struct {
 	MajorNodeGroup   string
 	NodeGroups       map[string]NodeGroup
 	BestNodes        map[string]string
+	RankedNodes      map[string][]string
 	BestNodesRWMutex sync.RWMutex
 
 	ipMu sync.RWMutex
@@ -86,26 +93,35 @@ type Client struct {
 	l3Tunnel   *L3Tunnel
 	l3TunnelMu sync.Mutex
 
-	lifecycleCtx     context.Context
-	lifecycleCancel  context.CancelFunc
-	closeOnce        sync.Once
-	underlayDialer   client.UnderlayDialer
-	tlsKeyLogWriter  io.Writer
-	tcpTunnelZeroRTT bool
+	lifecycleCtx       context.Context
+	lifecycleCancel    context.CancelFunc
+	closeOnce          sync.Once
+	underlayDialer     client.UnderlayDialer
+	tlsKeyLogWriter    io.Writer
+	tcpTunnelZeroRTT   bool
+	nodeProbeTimeout   time.Duration
+	tlsSessionCache    bool
+	clientSessionCache tls.ClientSessionCache
+	healthTracker      *health.Tracker
+	probeNowCh         chan struct{}
+	reprobeMu          sync.Mutex
+	lastReprobeAt      time.Time
 }
 
 func NewClient(options ClientOptions) *Client {
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	return &Client{
-		Username:        options.Session.Username,
-		SID:             options.Session.SID,
-		DeviceID:        options.Session.DeviceID,
-		MACAddresses:    options.Session.MACAddresses,
-		SignKey:         options.Session.SignKey,
-		underlayDialer:  options.UnderlayDialer,
-		tlsKeyLogWriter: options.TLSKeyLogWriter,
-		lifecycleCtx:    lifecycleCtx,
-		lifecycleCancel: lifecycleCancel,
+		Username:         options.Session.Username,
+		SID:              options.Session.SID,
+		DeviceID:         options.Session.DeviceID,
+		MACAddresses:     options.Session.MACAddresses,
+		SignKey:          options.Session.SignKey,
+		underlayDialer:   options.UnderlayDialer,
+		tlsKeyLogWriter:  options.TLSKeyLogWriter,
+		lifecycleCtx:     lifecycleCtx,
+		lifecycleCancel:  lifecycleCancel,
+		nodeProbeTimeout: defaultNodeProbeTimeout,
+		probeNowCh:       make(chan struct{}, 1),
 	}
 }
 
@@ -443,9 +459,35 @@ func (c *Client) SetupContext(ctx context.Context, options SetupOptions) ([]byte
 		return nil, err
 	}
 
+	if options.NodeProbeTimeout > 0 {
+		c.nodeProbeTimeout = options.NodeProbeTimeout
+	}
+	c.tlsSessionCache = options.EnableTLSSessionCache
+	if c.tlsSessionCache && c.clientSessionCache == nil {
+		c.clientSessionCache = tls.NewLRUClientSessionCache(64)
+	}
+	c.healthTracker = options.HealthTracker
+
 	log.DebugPrintf("SID: %s, DeviceID: %s, ConnectionID: %s, SignKey: %s", c.SID, c.DeviceID, c.ConnectionID, c.SignKey)
 
-	c.BestNodes = getBestNodes(setupCtx, c.NodeGroups, c.underlayDialer.DialContext, c.tlsKeyLogWriter)
+	probedBest, probedRanked, probedScores := getBestNodesWithRanking(setupCtx, c.NodeGroups, c.underlayDialer.DialContext, c.tlsKeyLogWriter, c.nodeProbeTimeout)
+	c.BestNodesRWMutex.Lock()
+	c.BestNodes = probedBest
+	c.RankedNodes = probedRanked
+	c.BestNodesRWMutex.Unlock()
+	for group, node := range probedBest {
+		if node == "" {
+			continue
+		}
+		scoreMS := int64(-1)
+		if sc, ok := probedScores[group]; ok {
+			scoreMS = sc.Milliseconds()
+		}
+		event.EmitNodeSelected(group, node, scoreMS, false)
+	}
+	if c.healthTracker != nil {
+		c.healthTracker.SetNodesAvailable(c.HasAvailableNodes(), "")
+	}
 	if err := setupCtx.Err(); err != nil {
 		return nil, err
 	}

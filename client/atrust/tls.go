@@ -30,6 +30,17 @@ func tunnelTLSConfig(keyLogWriter io.Writer) *tls.Config {
 	}, keyLogWriter)
 }
 
+func tunnelTLSConfigForClient(keyLogWriter io.Writer, enableSessionCache bool, cache tls.ClientSessionCache) *tls.Config {
+	if enableSessionCache && cache != nil {
+		return tlsConfig(&tls.Config{
+			InsecureSkipVerify:     true,
+			SessionTicketsDisabled: false,
+			ClientSessionCache:     cache,
+		}, keyLogWriter)
+	}
+	return tunnelTLSConfig(keyLogWriter)
+}
+
 func dialTLSContext(ctx context.Context, dialer client.UnderlayDialer, network, address string, config *tls.Config) (*tls.Conn, error) {
 	if dialer == nil {
 		return nil, errors.New("underlay dialer is required")
@@ -37,6 +48,9 @@ func dialTLSContext(ctx context.Context, dialer client.UnderlayDialer, network, 
 	rawConn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
+	}
+	if tc, ok := rawConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
 	}
 	if config == nil {
 		config = &tls.Config{}

@@ -63,3 +63,16 @@ func TestDialTLSContextUsesCallerKeyLogWriter(t *testing.T) {
 		t.Fatalf("key log does not contain client secrets: %q", keyLog.String())
 	}
 }
+
+func TestTunnelTLSConfigForClientSessionCache(t *testing.T) {
+	disabled := tunnelTLSConfigForClient(nil, false, tls.NewLRUClientSessionCache(4))
+	if !disabled.SessionTicketsDisabled || disabled.ClientSessionCache != nil {
+		t.Fatal("disabled session cache should match default transport")
+	}
+
+	cache := tls.NewLRUClientSessionCache(4)
+	enabled := tunnelTLSConfigForClient(nil, true, cache)
+	if enabled.SessionTicketsDisabled || enabled.ClientSessionCache != cache {
+		t.Fatal("enabled session cache did not configure ClientSessionCache")
+	}
+}

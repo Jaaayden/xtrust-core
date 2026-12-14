@@ -21,12 +21,15 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const envPrefix = "ZJU_CONNECT_"
+const (
+	envPrefix       = "XTRUST_CORE_"
+	legacyEnvPrefix = "ZJU_CONNECT_"
+)
 
 var (
-	zjuConnectVersion = "dev"
-	CommitID          string
-	domainPattern     = regexp.MustCompile(`^[a-zA-Z\d-]+(\.[a-zA-Z\d-]+)*\.[a-zA-Z]{2,}$`)
+	coreVersion   = "dev"
+	CommitID      string
+	domainPattern = regexp.MustCompile(`^[a-zA-Z\d-]+(\.[a-zA-Z\d-]+)*\.[a-zA-Z]{2,}$`)
 )
 
 type startupOptions struct {
@@ -72,15 +75,15 @@ var configAliases = []configAlias{
 	{"zju_dns_server", "remote_dns_server", "zju-dns-server", "remote-dns-server"},
 }
 
-func zjuConnectVersionString() string {
+func coreVersionString() string {
 	if CommitID != "" {
-		return zjuConnectVersion + "-" + CommitID
+		return coreVersion + "-" + CommitID
 	}
-	return zjuConnectVersion
+	return coreVersion
 }
 
 func newFlagSet(defaults configs.Config) *pflag.FlagSet {
-	flags := pflag.NewFlagSet("zju-connect", pflag.ContinueOnError)
+	flags := pflag.NewFlagSet("xtrust-core", pflag.ContinueOnError)
 	flags.String("protocol", defaults.Protocol, "Protocol (easyconnect, atrust)")
 	flags.String("server", defaults.ServerAddress, "EasyConnect/aTrust server address")
 	flags.Int("port", defaults.ServerPort, "EasyConnect/aTrust port address")
@@ -118,7 +121,7 @@ func newFlagSet(defaults configs.Config) *pflag.FlagSet {
 	flags.String("secondary-dns-server", defaults.SecondaryDNSServer, "Secondary DNS server address")
 	flags.String("dns-server-bind", defaults.DNSServerBind, "The address DNS server listens on")
 	flags.String("local-dns-server", defaults.LocalDNSServer, "DNS server used to resolve the VPN server hostname")
-	flags.Bool("dns-hijack", defaults.DNSHijack, "Hijack DNS queries to ZJU Connect")
+	flags.Bool("dns-hijack", defaults.DNSHijack, "Hijack DNS queries to xTrust Core")
 	flags.Bool("fake-ip", defaults.FakeIP, "Enable Fake IP for DNS hijack")
 	flags.String("graph-code-file", defaults.GraphCodeFile, "Graph Check Code File")
 	flags.String("bind-interface", defaults.BindInterface, "Bind VPN underlay connections to this network interface")
@@ -136,12 +139,16 @@ func newFlagSet(defaults configs.Config) *pflag.FlagSet {
 	flags.String("resource-file", defaults.ResourceFile, "aTrust Resource File")
 	flags.Int("update-best-nodes-interval", defaults.UpdateBestNodesInterval, "Interval to update best nodes in seconds")
 	flags.Int("session-refresh-interval", defaults.SessionRefreshInterval, "aTrust session refresh interval in seconds (0 disables)")
+	flags.Bool("event-json", defaults.EventJSON, "Emit structured JSON lifecycle and health events to stdout")
+	flags.String("health-check-domain", defaults.HealthCheckDomain, "Virtual domain handled by SOCKS5 server for zero-traffic health checks (empty to disable)")
+	flags.Int("node-probe-timeout-ms", defaults.NodeProbeTimeoutMS, "Per-attempt TCP+TLS probe timeout in milliseconds for aTrust node selection")
+	flags.Bool("tls-session-cache", defaults.TLSSessionCache, "Enable TLS session resumption cache for aTrust tunnel connections (experimental)")
 
 	for _, spec := range collectionSpecs {
 		flags.String(spec.FlagName, "", spec.Help)
 	}
 
-	flags.String("config", "", "Config file (can also be set with ZJU_CONNECT_CONFIG)")
+	flags.String("config", "", "Config file (can also be set with XTRUST_CORE_CONFIG or ZJU_CONNECT_CONFIG)")
 	flags.Bool("version", false, "Show version")
 	flags.Bool("auth-info", false, "Fetch aTrust authentication information, but do not login")
 	flags.Bool("trust-device", false, "Trust the current device for aTrust, but do not connect")
@@ -175,6 +182,8 @@ func loadStartupOptions(args []string, environ func() []string) (startupOptions,
 	if !flags.Lookup("config").Changed {
 		if path, ok := lookupEnvironment(envValues, envPrefix+"CONFIG"); ok {
 			configFile = path
+		} else if path, ok := lookupEnvironment(envValues, legacyEnvPrefix+"CONFIG"); ok {
+			configFile = path
 		}
 	}
 
@@ -200,25 +209,28 @@ func loadStartupOptions(args []string, environ func() []string) (startupOptions,
 		}
 	}
 
-	envProvider := env.Provider(".", env.Opt{
-		Prefix:      envPrefix,
-		EnvironFunc: func() []string { return envValues },
-		TransformFunc: func(key, value string) (string, any) {
-			key = strings.ToLower(strings.TrimPrefix(key, envPrefix))
-			if key == "config" || isCollectionEnvKey(key) {
-				return "", nil
-			}
-			return key, value
-		},
-	})
-	if err := k.Load(envProvider, nil); err != nil {
-		return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
-	}
-	if err := normalizeConfigAliases(k); err != nil {
-		return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
-	}
-	if err := rejectUnknownKeys(k, allowedKeys); err != nil {
-		return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
+	for _, prefix := range []string{legacyEnvPrefix, envPrefix} {
+		currentPrefix := prefix
+		envProvider := env.Provider(".", env.Opt{
+			Prefix:      currentPrefix,
+			EnvironFunc: func() []string { return envValues },
+			TransformFunc: func(key, value string) (string, any) {
+				key = strings.ToLower(strings.TrimPrefix(key, currentPrefix))
+				if key == "config" || isCollectionEnvKey(key) {
+					return "", nil
+				}
+				return key, value
+			},
+		})
+		if err := k.Load(envProvider, nil); err != nil {
+			return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
+		}
+		if err := normalizeConfigAliases(k); err != nil {
+			return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
+		}
+		if err := rejectUnknownKeys(k, allowedKeys); err != nil {
+			return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
+		}
 	}
 	if err := applyCollectionValues(k, collectionValuesFromEnvironment(envValues)); err != nil {
 		return startupOptions{}, flags, fmt.Errorf("load environment: %w", err)
@@ -364,7 +376,11 @@ type collectionValues map[collectionKey]collectionValue
 func collectionValuesFromEnvironment(environ []string) collectionValues {
 	values := make(collectionValues, len(collectionSpecs))
 	for _, spec := range collectionSpecs {
-		value, set := lookupEnvironment(environ, envPrefix+spec.EnvName)
+		if value, set := lookupEnvironment(environ, envPrefix+spec.EnvName); set {
+			values[spec.Key] = collectionValue{Value: value, Set: true}
+			continue
+		}
+		value, set := lookupEnvironment(environ, legacyEnvPrefix+spec.EnvName)
 		values[spec.Key] = collectionValue{Value: value, Set: set}
 	}
 	return values
@@ -431,7 +447,7 @@ func parsePortForwarding(network, value string) ([]configs.SinglePortForwarding,
 	for _, forwarding := range strings.Split(value, ",") {
 		addresses := strings.SplitN(forwarding, "-", 2)
 		if len(addresses) != 2 || addresses[0] == "" || addresses[1] == "" {
-			return nil, fmt.Errorf("ZJU Connect: wrong %s port forwarding format", network)
+			return nil, fmt.Errorf("xTrust Core: wrong %s port forwarding format", network)
 		}
 		entries = append(entries, configs.SinglePortForwarding{
 			NetworkType:   network,
@@ -450,7 +466,7 @@ func parseCustomDNS(value string) ([]configs.SingleCustomDNS, error) {
 	for _, entry := range strings.Split(value, ",") {
 		parts := strings.SplitN(entry, ":", 2)
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			return nil, errors.New("ZJU Connect: wrong custom dns format")
+			return nil, errors.New("xTrust Core: wrong custom dns format")
 		}
 		entries = append(entries, configs.SingleCustomDNS{HostName: parts[0], IP: parts[1]})
 	}
@@ -466,10 +482,10 @@ func parseProxyDomains(value string) []string {
 
 func zjuServerWorkaround(cfg *configs.Config) {
 	if cfg.Protocol == "atrust" && cfg.ServerAddress == "rvpn.zju.edu.cn" {
-		fmt.Println("ZJU Connect: set default aTrust server address to vpn.zju.edu.cn")
+		fmt.Println("xTrust Core: set default aTrust server address to vpn.zju.edu.cn")
 		cfg.ServerAddress = "vpn.zju.edu.cn"
 	} else if cfg.Protocol == "easyconnect" && cfg.ServerAddress == "vpn.zju.edu.cn" {
-		fmt.Println("ZJU Connect: set default EasyConnect server address to rvpn.zju.edu.cn")
+		fmt.Println("xTrust Core: set default EasyConnect server address to rvpn.zju.edu.cn")
 		cfg.ServerAddress = "rvpn.zju.edu.cn"
 	}
 }
@@ -481,28 +497,31 @@ func validateConfig(cfg configs.Config) error {
 	if cfg.ServerPort < 1 || cfg.ServerPort > 65535 {
 		return fmt.Errorf("invalid VPN server port: %d", cfg.ServerPort)
 	}
+	if cfg.NodeProbeTimeoutMS < 0 {
+		return fmt.Errorf("invalid node probe timeout: %d", cfg.NodeProbeTimeoutMS)
+	}
 	for _, forwarding := range cfg.PortForwardingList {
 		if forwarding.NetworkType == "" {
-			return errors.New("ZJU Connect: network type is not set")
+			return errors.New("xTrust Core: network type is not set")
 		}
 		if forwarding.BindAddress == "" {
-			return errors.New("ZJU Connect: bind address is not set")
+			return errors.New("xTrust Core: bind address is not set")
 		}
 		if forwarding.RemoteAddress == "" {
-			return errors.New("ZJU Connect: remote address is not set")
+			return errors.New("xTrust Core: remote address is not set")
 		}
 	}
 	for _, entry := range cfg.CustomDNSList {
 		if entry.HostName == "" {
-			return errors.New("ZJU Connect: host name is not set")
+			return errors.New("xTrust Core: host name is not set")
 		}
 		if entry.IP == "" {
-			return errors.New("ZJU Connect: IP is not set")
+			return errors.New("xTrust Core: IP is not set")
 		}
 	}
 	for _, domain := range cfg.CustomProxyDomain {
 		if !domainPattern.MatchString(domain) {
-			return fmt.Errorf("ZJU Connect: %s is not a valid domain", domain)
+			return fmt.Errorf("xTrust Core: %s is not a valid domain", domain)
 		}
 	}
 	return nil
@@ -511,7 +530,7 @@ func validateConfig(cfg configs.Config) error {
 func validateConnectConfig(cfg configs.Config) error {
 	if cfg.Protocol == "easyconnect" {
 		if (cfg.Username == "" || cfg.Password == "") && cfg.TwfID == "" {
-			return errors.New("ZJU Connect: missing required arguments")
+			return errors.New("xTrust Core: missing required arguments")
 		}
 		return nil
 	}
@@ -527,7 +546,7 @@ func validateConnectConfig(cfg configs.Config) error {
 	}
 	debugCredentialsPresent := cfg.SID != "" && cfg.DeviceID != "" && cfg.ResourceFile != ""
 	if !primaryCredentialsPresent && !debugCredentialsPresent {
-		return errors.New("ZJU Connect: missing required arguments")
+		return errors.New("xTrust Core: missing required arguments")
 	}
 	return nil
 }
@@ -543,7 +562,7 @@ func initialize(args []string) int {
 	}
 
 	if options.ShowVersion {
-		fmt.Printf("ZJU Connect %s\n", zjuConnectVersionString())
+		fmt.Printf("xTrust Core %s\n", coreVersionString())
 		return 0
 	}
 
@@ -596,7 +615,7 @@ func initialize(args []string) int {
 
 	if err := validateConnectConfig(conf); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		fmt.Fprintln(os.Stderr, "Please see: https://github.com/mythologyli/zju-connect")
+		fmt.Fprintln(os.Stderr, "Please see: https://github.com/Jaaayden/xtrust-core")
 		fmt.Fprintln(os.Stderr, "\nUsage:")
 		flags.PrintDefaults()
 		return 1

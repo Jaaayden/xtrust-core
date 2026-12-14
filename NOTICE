@@ -1,0 +1,12 @@
+xtrust-core
+Copyright (C) 2026 Jaaayden
+
+xtrust-core is a modified fork of zju-connect (https://github.com/Mythologyli/zju-connect),
+licensed under the GNU Affero General Public License v3.0 (AGPL-3.0). See LICENSE for details.
+
+Summary of modifications from upstream Mythologyli/zju-connect:
+- Preserved previous reachable aTrust node mappings during transient probe failures instead of overwriting BestNodes with an empty map, added exponential retry backoff and multi-candidate TCP tunnel failover, and raised default per-probe TCP+TLS timeout to 2500 ms.
+- Added built-in SOCKS5 virtual health check endpoint (default: xtrust.health.invalid) wired to tunnel health tracking (node availability and consecutive keepalive status) so callers no longer need an external relay proxy.
+- Added structured JSON lifecycle and health event output (--event-json) and KeepAlive result callbacks (fixing silent per-request deadline timeouts).
+- Enabled TCP_NODELAY, larger relay buffer pooling, and optional aTrust TLS session cache (--tls-session-cache).
+- Rebranded CLI/logs/environment prefix to xTrust Core / xtrust-core (retaining ZJU_CONNECT_* environment compatibility).
