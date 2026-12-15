@@ -80,6 +80,7 @@ func (h *CLIHandler) HandleTextCaptcha(challenge TextCaptchaChallenge) (TextCapt
 	if err := os.WriteFile(challenge.OutputPath, challenge.Image, 0644); err != nil {
 		return TextCaptchaResponse{}, fmt.Errorf("write captcha image: %w", err)
 	}
+	_, _ = fmt.Fprintf(h.output, "Graph check code saved to %s\n", challenge.OutputPath)
 	code, err := h.readLine(challenge.Message)
 	if err != nil {
 		return TextCaptchaResponse{}, err
@@ -101,6 +102,7 @@ func (h *CLIHandler) HandleClickCaptcha(challenge ClickCaptchaChallenge) (ClickC
 	if err := os.WriteFile(challenge.OutputPath, challenge.Image, 0644); err != nil {
 		return ClickCaptchaResponse{}, fmt.Errorf("write captcha image: %w", err)
 	}
+	_, _ = fmt.Fprintf(h.output, "Graph check code saved to %s\n", challenge.OutputPath)
 	raw, err := h.readLine(challenge.Message)
 	if err != nil {
 		return ClickCaptchaResponse{}, err

@@ -51,9 +51,10 @@ func TestCLIHandlerReadsCompleteCallbackLine(t *testing.T) {
 
 func TestCLIHandlerTextCaptcha(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "captcha.png")
+	var output bytes.Buffer
 	handler := NewCLIHandler(CLIOptions{
 		Input:  strings.NewReader("abcd\n"),
-		Output: &bytes.Buffer{},
+		Output: &output,
 	})
 	response, err := handler.HandleTextCaptcha(TextCaptchaChallenge{
 		Image:      []byte("image"),
@@ -73,13 +74,21 @@ func TestCLIHandlerTextCaptcha(t *testing.T) {
 	if string(data) != "image" {
 		t.Fatalf("captcha image = %q", data)
 	}
+	out := output.String()
+	savedLine := "Graph check code saved to " + path + "\n"
+	savedIdx := strings.Index(out, savedLine)
+	promptIdx := strings.Index(out, "Captcha: ")
+	if savedIdx < 0 || promptIdx < 0 || savedIdx >= promptIdx {
+		t.Fatalf("unexpected output order/content: %q", out)
+	}
 }
 
 func TestCLIHandlerClickCaptchaJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "captcha.png")
+	var output bytes.Buffer
 	handler := NewCLIHandler(CLIOptions{
 		Input:  strings.NewReader(`{"coordinates":[[11,22],[33,44]],"width":300,"height":150}` + "\n"),
-		Output: &bytes.Buffer{},
+		Output: &output,
 	})
 	response, err := handler.HandleClickCaptcha(ClickCaptchaChallenge{
 		Image:      []byte("image"),
@@ -91,6 +100,13 @@ func TestCLIHandlerClickCaptchaJSON(t *testing.T) {
 	}
 	if len(response.Points) != 2 || response.Points[0] != (Point{X: 11, Y: 22}) || response.Points[1] != (Point{X: 33, Y: 44}) || response.Width != 300 || response.Height != 150 {
 		t.Fatalf("unexpected response: %+v", response)
+	}
+	out := output.String()
+	savedLine := "Graph check code saved to " + path + "\n"
+	savedIdx := strings.Index(out, savedLine)
+	promptIdx := strings.Index(out, "Captcha JSON: ")
+	if savedIdx < 0 || promptIdx < 0 || savedIdx >= promptIdx {
+		t.Fatalf("unexpected output order/content: %q", out)
 	}
 }
 
